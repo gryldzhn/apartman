@@ -112,6 +112,7 @@ main .izgara:not(.cikti table){border-collapse:separate;border-spacing:4px}
 dialog{border:0;border-radius:24px;padding:26px;width:min(440px,94vw);box-shadow:0 24px 70px #0006;color:inherit;background:#fff}
 dialog::backdrop{background:#04201bb0}
 dialog label{margin-bottom:14px}dialog .alt{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:12px}
+.pay{background:var(--acik);color:var(--ana);border-radius:14px;padding:12px 16px;margin-bottom:14px;font-size:14px}.pay b{display:block;font-size:28px;line-height:1.25}
 .menuler{display:grid;gap:8px}.menuler button{display:flex;gap:14px;align-items:center;padding:14px;border:0;background:#f0f3ed}
 .menuler .sec{background:var(--acik);color:var(--ana)}
 button.isim,.izgara button.isim{border:0;background:none;padding:0;min-width:0;min-height:36px;font:inherit;color:inherit;text-align:left;text-decoration:underline;text-decoration-color:#a9b6af;text-underline-offset:4px;border-radius:6px}
@@ -558,6 +559,11 @@ function pencere(baslik, alanlar, kaydet, sil) {
   p.showModal();
   if (alanlar[0][2] !== "select") p.querySelector("input").select?.();
 }
+// Toplam masrafı dairelere böler. Toplanan para masrafı karşılasın diye pay hep yukarı yuvarlanır (hesap kuruşla yapılır).
+function payHesapla(toplam, daire, adim) {
+  const k = Math.round(toplam * 100), a = Math.round(adim * 100), pay = Math.ceil(k / daire / a) * a;
+  return {pay: pay / 100, toplanan: pay * daire / 100, fazla: (pay * daire - k) / 100};
+}
 const zorunlu = (s, ad) => { s = s.trim(); if (!s) throw new Error(ad + " boş bırakılamaz."); return s; };
 
 const yilSec = () => {
@@ -607,7 +613,7 @@ const EKRAN = {
     return h + `<tr><td></td><td class="ad"><b>Toplanan</b></td>${toplam.map(t => `<td style="font-size:13px;padding:8px 2px">${t ? para(t).replace(",00 TL", "") : ""}</td>`).join("")}</tr></table></div></div>`;
   },
   ek() {
-    return `<div class="sira bas"><h2>Aidat dışında toplanan paralar</h2><button class="ana" data-is="toplama">Yeni toplama ekle</button></div>` + V.toplamalar.slice().reverse().map(t => `<div class="kart"><div class="sira bas"><div><h2>${kac(t.ad)}</h2>
+    return `<div class="sira bas"><h2>Aidat dışında toplanan paralar</h2><div class="sira" style="margin:0"><button data-is="hesapla">Pay hesapla</button><button class="ana" data-is="toplama">Yeni toplama ekle</button></div></div>` + V.toplamalar.slice().reverse().map(t => `<div class="kart"><div class="sira bas"><div><h2>${kac(t.ad)}</h2>
       <span class="soluk">${t.daireler ? "Yalnızca Daire " + t.daireler.join(", ") + " için" : "Daire başına"} ${para(t.tutar)}${t.sonTarih ? ", son ödeme " + tarihYaz(t.sonTarih) : ""}. Toplanan: ${para(topla(Object.values(t.odemeler), o => o.tutar))}</span></div><button class="kucuk" data-is="toplama" data-id="${t.id}">Düzenle</button></div>
       <div class="kutular">${V.daireler.filter(d => kapsar(t, d.no)).map(d => {
         const o = t.odemeler[d.no], k = toplamaKalan(t, d.no), gec = !o && t.sonTarih && t.sonTarih < BUGUN;
@@ -625,7 +631,7 @@ const EKRAN = {
   },
   borc() {
     const l = V.daireler.map(d => ({d, b: borclar(V, d.no)})).filter(x => x.b.length);
-    return `<div class="kart"><div class="sira bas"><h2>Alınacak ödemeler</h2><button class="ana" data-is="borcEkle">Borç ekle</button></div><p class="soluk">Her ayın aidatı ayın 1’inde bu listeye kendiliğinden eklenir. Para gelince <b>Ödeme al</b>’a basıp kaydedin, borç listeden düşer.</p><div class="kaydir"><table class="liste"><tr><th>Daire</th><th>Ad Soyad</th><th>Açıklama</th><th class="s">Tutar</th></tr>
+    return `<div class="kart"><div class="sira bas"><h2>Alınacak ödemeler</h2><div class="sira" style="margin:0"><button data-is="hesapla">Pay hesapla</button><button class="ana" data-is="borcEkle">Borç ekle</button></div></div><p class="soluk">Her ayın aidatı ayın 1’inde bu listeye kendiliğinden eklenir. Para gelince <b>Ödeme al</b>’a basıp kaydedin, borç listeden düşer.</p><div class="kaydir"><table class="liste"><tr><th>Daire</th><th>Ad Soyad</th><th>Açıklama</th><th class="s">Tutar</th></tr>
     ${l.map(x => `<tr><td class="no"><b>${x.d.no}</b></td><td class="baslik">${isim(x.d)}</td><td class="bilgi">${x.b.map(b => kalem(b, x.d.no)).join("")}</td><td class="s" style="grid-column:3;grid-row:1"><b>${para(topla(x.b, b => b.tutar))}</b></td></tr>`).join("") || '<tr><td colspan="4">Alınacak ödeme yok.</td></tr>'}
     <tr class="son"><th colspan="3">Toplam</th><th class="s">${para(topla(l, x => topla(x.b, b => b.tutar)))}</th></tr></table></div></div>`;
   },
@@ -738,6 +744,21 @@ const ISLER = {
       ["ad", "Ne için?", "text", ""], ["tutar", "Tutar (TL)", "para", ""], ["sonTarih", "Son ödeme tarihi (isterseniz)", "date", ""]],
       v => { const n = +(no || zorunlu(v.no, "Daire")), y1 = {ad: zorunlu(v.ad, "Açıklama"), tutar: paraOku(v.tutar), sonTarih: v.sonTarih || null};
         return degistir(y => { y.toplamalar.push({id: yeniId(), ...y1, daireler: [n], odemeler: {}}); }, `Daire ${n} borcuna eklendi`); });
+  },
+  hesapla() {
+    const n = V.daireler.length, hesap = v => payHesapla(paraOku(v.toplam), n, +v.adim);
+    pencere("Pay hesapla", [["toplam", "Toplam masraf (TL)", "para", ""], ["adim", "Yuvarlama", "select", "0.01", [["0.01", "Kuruşu kuruşuna"], ["10", "10 TL’ye yuvarla"], ["50", "50 TL’ye yuvarla"], ["100", "100 TL’ye yuvarla"]]],
+      ["ad", "Ne için?", "text", ""], ["sonTarih", "Son ödeme tarihi (isterseniz)", "date", ""]],
+      v => { const h = hesap(v), y1 = {ad: zorunlu(v.ad, "Dairelere borç yazmak için “Ne için?” kısmı"), tutar: h.pay, sonTarih: v.sonTarih || null};
+        return degistir(y => { y.toplamalar.push({id: yeniId(), ...y1, odemeler: {}}); }, `${n} daireye ${para(h.pay)} borç yazıldı`); });
+    const f = $("#pencere form"), s = document.createElement("div");
+    s.className = "pay"; s.setAttribute("role", "status"); f.adim.closest("label").after(s);
+    f.querySelector(".alt .ana").textContent = "Dairelere borç yaz";
+    const goster = () => {
+      let h; try { h = hesap(Object.fromEntries(new FormData(f))); } catch { }
+      s.innerHTML = h ? `<span>Daire başına</span><b>${para(h.pay)}</b><span>${n} daireden toplanacak: ${para(h.toplanan)}${h.fazla ? `<br>Masraftan ${para(h.fazla)} fazla, kasada kalır.` : ""}</span>` : `<span>Toplam masrafı yazın, ${n} daireye bölünsün.</span>`;
+    };
+    f.oninput = goster; goster();
   },
   toplama({id}) {
     const t = V.toplamalar.find(x => x.id == id);
