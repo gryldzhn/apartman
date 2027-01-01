@@ -112,6 +112,8 @@ main .izgara:not(.cikti table){border-collapse:separate;border-spacing:4px}
 dialog{border:0;border-radius:24px;padding:26px;width:min(440px,94vw);box-shadow:0 24px 70px #0006;color:inherit;background:#fff}
 dialog::backdrop{background:#04201bb0}
 dialog label{margin-bottom:14px}dialog .alt{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:12px}
+.hrk{border-top:1px solid var(--cizgi);padding:16px 0 6px}.hrk p{margin:4px 0 10px;overflow-wrap:anywhere}.hrk.bekle{background:var(--sari);border-radius:14px;padding:14px 14px 6px;margin:8px 0;border:0}.hust{display:flex;justify-content:space-between;gap:12px}.hrk label{min-width:0}.hrk .sira{margin-bottom:8px}
+.vitrin .sira .tamsatir{flex-basis:100%}
 .pay{background:var(--acik);color:var(--ana);border-radius:14px;padding:12px 16px;margin-bottom:14px;font-size:14px}.pay b{display:block;font-size:28px;line-height:1.25}
 .menuler{display:grid;gap:8px}.menuler button{display:flex;gap:14px;align-items:center;padding:14px;border:0;background:#f0f3ed}
 .menuler .sec{background:var(--acik);color:var(--ana)}
@@ -572,7 +574,176 @@ const yilSec = () => {
 };
 const aySec = () => `<label>Ay<select data-d="ay">${AYLAR.map((a, i) => `<option value="${i + 1}" ${i + 1 === D.ay ? "selected" : ""}>${a}</option>`).join("")}</select></label>`;
 
+// Banka hesap dökümü: PDF yalnızca bu cihazda okunur, hiçbir yere gönderilmez.
+const PDFJS = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+const betik = (ad, imza) => new Promise((tamam, hata) => {
+  const s = document.createElement("script"); s.src = PDFJS + ad; s.integrity = imza; s.crossOrigin = "anonymous"; s.onload = tamam;
+  s.onerror = () => { s.remove(); hata(new Error("PDF okuyucu yüklenemedi. İnternet bağlantınızı kontrol edin.")); };
+  document.head.append(s);
+});
+const bankaTutar = s => yuvarla(+s.replace(/\./g, "").replace(",", "."));
+// Hareketleri eskiden yeniye verir. Her satırın bakiyesi bir öncekini tutmuyorsa belge yanlış okunmuş demektir, hiçbir şey önerilmez.
+async function dokumOku(veri) {
+  if (!window.pdfjsLib) await betik("pdf.min.js", "sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e");
+  if (!window.pdfjsWorker) await betik("pdf.worker.min.js", "sha384-SnzOobpRMLXZ52iJvZm/C0fYw0OQemTXzTjIsdsfMcrCtCEe9qgzxTd3RSklO5x2");
+  let b;
+  try { b = await pdfjsLib.getDocument({data: veri, isEvalSupported: false}).promise; }
+  catch (e) { throw new Error(e.name === "PasswordException" ? "Bu PDF şifreli. Şifresiz olarak indirip yeniden seçin." : "Bu dosya açılamadı. Bankadan indirdiğiniz PDF’i seçin."); }
+  const l = []; let yazi = "";
+  for (let i = 1; i <= b.numPages; i++) {
+    const p = (await (await b.getPage(i)).getTextContent()).items.filter(x => x.str.trim()).map(x => ({x: x.transform[4], y: x.transform[5], s: x.str}));
+    yazi += p.map(x => x.s).join(" ") + " ";
+    const s = p.filter(x => x.x < 75 && /^\d\d\.\d\d\.\d{4}$/.test(x.s.trim())).map(x => ({y: x.y, tarih: x.s.trim().split(".").reverse().join("-"), p: []}));
+    if (s.length) for (const x of p) if (x.x >= 75) {
+      const r = s.reduce((a, c) => Math.abs(c.y - x.y) < Math.abs(a.y - x.y) ? c : a);
+      if (Math.abs(r.y - x.y) < 15) r.p.push(x);
+    }
+    for (const r of s) {
+      const m = r.p.filter(x => x.x > 400).sort((a, c) => a.x - c.x).map(x => x.s).join("").match(/[+-]?[\d.]+,\d\d/g);
+      if (m?.length !== 2) throw new Error("Bu belge okunamadı. Garanti BBVA hesap hareketleri PDF’i olmalı.");
+      const a = r.p.filter(x => x.x < 310).sort((a, c) => Math.abs(a.y - c.y) > 3 ? c.y - a.y : a.x - c.x).reduce((t, x) => t + (!t || t.endsWith("-") ? "" : " ") + x.s.trim(), "");
+      l.push({tarih: r.tarih, aciklama: a, tutar: bankaTutar(m[0]), bakiye: bankaTutar(m[1])});
+    }
+  }
+  const sayi = +(yazi.match(/(\d+)\s+kayıt bulunmuştur/)?.[1] ?? -1);
+  if (!l.length) throw new Error(sayi === 0 ? "Bu özette hiç hareket yok." : "Bu PDF’te hesap hareketi bulunamadı. Garanti BBVA hesap hareketleri PDF’ini seçin.");
+  if (l[0].tarih > l.at(-1).tarih || (l.length > 1 && yuvarla(l[1].bakiye + l[0].tutar) === l[0].bakiye)) l.reverse();
+  if ((sayi >= 0 && sayi !== l.length) || l.some((r, i) => i && yuvarla(l[i - 1].bakiye + r.tutar) !== r.bakiye)) throw new Error("Belgedeki tutarlar birbirini tutmuyor, eksik okunmuş olabilir. Hiçbir şey işlenmedi.");
+  return l;
+}
+const sade = s => String(s ?? "").toLocaleLowerCase("tr").replace(/ı/g, "i").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+const kelimeler = s => sade(s).split(/[^a-z0-9]+/).filter(Boolean);
+const hareketNo = r => [r.tarih, r.tutar, r.bakiye].join("|");
+const kesintiMi = r => r.tutar < 0 && sade(r.aciklama).startsWith("kesinti");
+const KESINTI = "Banka kesintileri";
+// Gönderenin dairesi: önce isim, sonra açıklamadaki daire numarası. Başkası adına yatırılan parada numara geçerlidir.
+function daireBul(v, metin) {
+  const k = new Set(kelimeler(metin)), sonra = new Set(kelimeler(metin.split("-").slice(1).join("-")));
+  const tam = v.daireler.filter(d => kelimeler(d.ad).length && kelimeler(d.ad).every(x => k.has(x)));
+  const m = sade(metin).match(/\bdaire\s*(?:no)?\s*[:.]?\s*(\d{1,2})\b|\bd\s*[:.]\s*(\d{1,2})\b/), yazan = v.daireler.find(d => d.no === +(m?.[1] ?? m?.[2]))?.no;
+  const isim = tam.length === 1 ? tam[0] : null;
+  if (isim && yazan && yazan !== isim.no) {
+    const kendi = kelimeler(isim.ad).every(x => sonra.has(x));
+    return {no: kendi ? isim.no : yazan, adaylar: [isim.no, yazan], not: kendi ? `Açıklamada Daire ${yazan} yazıyor, isim Daire ${isim.no}.` : `Gönderen Daire ${isim.no}, açıklamada Daire ${yazan} yazıyor.`};
+  }
+  if (isim || yazan) return {no: isim?.no ?? yazan, adaylar: [isim?.no ?? yazan]};
+  const soyad = v.daireler.filter(d => k.has(kelimeler(d.ad).at(-1)));
+  return soyad.length === 1 ? {no: soyad[0].no, adaylar: [soyad[0].no], not: "Yalnızca soyadından bulundu, kontrol edin."} : {adaylar: []};
+}
+// Toplamı hedefe tam eşit olan bütün alt kümeler.
+function altKumeler(l, hedef) {
+  const s = []; l = l.slice(0, 12);
+  for (let b = 1; b < 1 << l.length; b++) { const a = l.filter((_, i) => b >> i & 1); if (topla(a, x => x.tutar) === hedef) s.push(a); }
+  return s;
+}
+const SIRADAN = new Set(["ucreti", "odemesi", "borcu", "apartman", "ve", "faturasi", "gecmis", "donem", "icin"]);
+function odemeSecenekleri(v, no, r) {
+  const hedef = borclar(v, no), [y, a] = BU_AY.split("-").map(Number);
+  for (let i = 1; i <= 6; i++) { const kod = ayKodu(y + Math.floor((a - 1 + i) / 12), (a - 1 + i) % 12 + 1), t = aidatKalan(v, no, kod); if (t > 0) hedef.push({kod, ad: ayYaz(kod) + " aidatı", tutar: t, gelecek: true}); }
+  const k = kelimeler(r.aciklama), aylar = AYLAR.map(sade).filter(x => k.includes(x));
+  const gecen = h => h.kod ? (aylar.length ? aylar.includes(sade(AYLAR[+h.kod.slice(5) - 1])) : k.some(x => x.startsWith("aidat"))) :
+    kelimeler(h.ad).some(w => !SIRADAN.has(w) && (w.length < 4 ? k.includes(w) : k.some(x => x.startsWith(w.slice(0, 5)))));
+  const sec = (l, fazla) => ({k: l.map(x => x.kod || x.id).join("+") + (fazla ? "+fazla" : ""), l, fazla: fazla || 0});
+  const tam = altKumeler(hedef, r.tutar).filter(l => l.every(x => !x.gelecek || hedef.every(h => !h.kod || h.kod >= x.kod || l.includes(h))))
+    .map(l => { const n = l.filter(gecen).length; return {...sec(l), ad: l.map(x => x.ad).join(" + "), n, puan: 3 * n - l.length}; }).sort((x, z) => z.puan - x.puan);
+  // Ay yazmıyorsa aidat en eski ödenmemiş aya sayılır. Birden çok uygun karşılık varsa seçim kullanıcıya kalır.
+  const aday = tam.filter(t => t.l.every(x => !x.kod || aylar.includes(sade(AYLAR[+x.kod.slice(5) - 1])) || hedef.every(h => !h.kod || h.kod >= x.kod || t.l.includes(h))));
+  const oto = aday.length && (aday[0].n ? aday.length === 1 || aday[0].puan > aday[1].puan : aday.length === 1 && !hedef.some(gecen)) ? aday[0].k : "";
+  const acik = hedef.filter(h => !h.gelecek), s = [...tam];
+  for (const h of acik) if (h.tutar > r.tutar) s.push({...sec([{...h, tutar: r.tutar}]), ad: h.ad + " (kısmi ödeme)"});
+  for (const l of [...(acik.length > 1 ? [acik] : []), ...acik.map(h => [h]), []]) {
+    const f = yuvarla(r.tutar - topla(l, x => x.tutar));
+    if (f > 0) s.push({...sec(l, f), ad: l.length ? l.map(x => x.ad).join(" + ") + ` + ${para(f)} fazla ödeme` : "Tamamı fazla ödeme"});
+  }
+  return {s, oto};
+}
+const giderTahmini = r => {
+  const t = r.aciklama.replace(/-?\s*(FAST|HVL|EFT|CEP ŞUBE)\b.*$/i, "").replace(/-\d{5,}$/, "").trim(), kart = t.match(/^SATIŞ-[^-]*-(.+)$/i);
+  const duz = s => { s = s.trim().toLocaleLowerCase("tr"); return s.charAt(0).toLocaleUpperCase("tr") + s.slice(1); };
+  const ilk = kart ? kart[1].trim() : t.split("-")[0].trim(), eski = V.giderler.findLast(g => g.firma && sade(g.firma).startsWith(sade(ilk)) && ilk.length > 3);
+  return {firma: eski?.firma || ilk, aciklama: kart ? "" : duz(t.split("-").slice(1).join(" "))};
+};
+const gunFarki = (a, b) => Math.abs(new Date(a) - new Date(b)) / 864e5;
+// Dökümü kayıtlarla karşılaştırır. Kayıtları değiştirmez; sonuç "taslak" kopyasındadır.
+function dokumHazirla(v, satirlar, secim) {
+  const son = v.ayarlar.banka, yer = son ? satirlar.findIndex(r => r.tarih === son.tarih && r.bakiye === son.bakiye) : -1;
+  const eskiMi = (r, i) => !!son && (yer >= 0 ? i <= yer : r.tarih < son.tarih) || !!son?.islenen?.includes(hareketNo(r));
+  const liste = satirlar.map((r, i) => ({r, no: hareketNo(r), eski: eskiMi(r, i)})), yeni = liste.filter(x => !x.eski);
+  const bosluk = !!son && yer < 0 && yeni.length && yuvarla(yeni[0].r.bakiye - yeni[0].r.tutar) !== son.bakiye;
+  // 1) Programda zaten olanlar: önce aynı gün, sonra birkaç gün farkla.
+  const gelen = tahsilatlar(v).filter(x => x.tarih), giden = v.giderler.map(g => ({...g}));
+  const esle = (x, uygun, hepsi) => {
+    const {r} = x;
+    if (r.tutar < 0) { const g = giden.find(g => !g.kul && g.tutar === -r.tutar && uygun(g.tarih)); if (g) { g.kul = true; x.kayitli = g.aciklama + (g.tarih === r.tarih ? "" : ` (${tarihYaz(g.tarih)})`); } return; }
+    const a = daireBul(v, r.aciklama).adaylar;
+    for (const no of [...a, ...(hepsi || !a.length ? v.daireler.map(d => d.no).filter(n => !a.includes(n)) : [])]) {
+      const l = altKumeler(gelen.filter(o => !o.kul && o.no === no && uygun(o.tarih)), r.tutar).sort((p, q) => p.length - q.length)[0];
+      if (l) { l.forEach(o => o.kul = true); x.kayitli = `Daire ${no}, ` + l.map(o => o.ad).join(" + ") + (l.every(o => o.tarih === r.tarih) ? "" : ` (${tarihYaz(l[0].tarih)})`); return; }
+    }
+  };
+  for (const x of liste) esle(x, t => t === x.r.tarih, x.eski);
+  for (const x of yeni) if (!x.kayitli) esle(x, t => gunFarki(t, x.r.tarih) <= 5 && (!son || t >= son.tarih));
+  // 2) Kalanlar sırayla taslağa işlenir; her satırın seçenekleri öncekilerden sonra kalan borca göredir.
+  const taslak = structuredClone(v), id0 = Date.now(); let n = 0;
+  for (const x of yeni) {
+    const {r} = x, s = secim[x.no] || {};
+    if (x.kayitli) { x.tamam = true; continue; }
+    if (kesintiMi(r)) {
+      const ay = r.tarih.slice(0, 7), ayni = g => g.aciklama === KESINTI && g.tarih.startsWith(ay);
+      if (!son && v.giderler.some(ayni)) { x.kayitli = ayYaz(ay) + " banka kesintileri içinde"; x.tamam = true; continue; }
+      x.tur = "kesinti"; x.tamam = true;
+      const g = taslak.giderler.find(ayni);
+      if (g) { g.tutar = yuvarla(g.tutar - r.tutar); if (g.tarih < r.tarih) g.tarih = r.tarih; }
+      else taslak.giderler.push({id: id0 + n++, tarih: r.tarih, aciklama: KESINTI, firma: "Garanti BBVA", tutar: -r.tutar});
+    } else if (r.tutar < 0) {
+      x.tur = "gider"; x.deger = {...giderTahmini(r), ...s}; x.atla = !!s.atla;
+      if (x.tamam = !x.atla && !!x.deger.aciklama.trim()) taslak.giderler.push({id: id0 + n++, tarih: r.tarih, aciklama: x.deger.aciklama.trim(), firma: x.deger.firma.trim(), tutar: -r.tutar});
+    } else {
+      const b = daireBul(v, r.aciklama); x.tur = "gelir"; x.daire = s.no ?? b.no; x.not = s.no ? "" : b.not;
+      if (!x.daire) continue;
+      const o = odemeSecenekleri(taslak, x.daire, r); x.secenek = o.s; x.secili = o.s.some(z => z.k === s.op) || s.op === "atla" ? s.op : o.oto;
+      const z = o.s.find(z => z.k === x.secili); if (!z) continue;
+      x.tamam = true;
+      for (const h of z.l) {
+        const yer = h.kod ? (taslak.aidat[x.daire] ??= {}) : taslak.toplamalar.find(t => t.id === h.id).odemeler, k = h.kod || x.daire, e = yer[k];
+        yer[k] = {tutar: yuvarla((e?.tutar || 0) + h.tutar), tarih: r.tarih, ...(h.kod && {beklenen: e?.beklenen ?? ayAidati(v, h.kod)})};
+      }
+      if (z.fazla) taslak.toplamalar.push({id: id0 + n++, ad: "Fazla ödeme", tutar: z.fazla, sonTarih: null, daireler: [x.daire], odemeler: {[x.daire]: {tutar: z.fazla, tarih: r.tarih}}});
+    }
+  }
+  // 3) Karar verilmeyen hareketler bir dahaki dökümde yeniden sorulur.
+  const ilk = yeni.findIndex(x => !x.tamam), biten = ilk < 0 ? yeni : yeni.slice(0, ilk), sonBiten = biten.at(-1)?.r;
+  if (yeni.length) {
+    const b = sonBiten || son || {tarih: satirlar[0].tarih, bakiye: yuvarla(satirlar[0].bakiye - satirlar[0].tutar)};
+    const kalan = ilk < 0 ? [] : [...new Set([...(son?.islenen || []), ...yeni.slice(ilk).filter(x => x.tamam).map(x => x.no)])];
+    taslak.ayarlar.banka = {tarih: b.tarih, bakiye: b.bakiye, ...(kalan.length && {islenen: kalan})};
+  }
+  const sinir = son?.tarih > satirlar[0].tarih ? son.tarih : satirlar[0].tarih;
+  const fazlalik = [...gelen.filter(o => !o.kul && o.tarih >= sinir).map(o => ({tarih: o.tarih, ad: `Daire ${o.no}, ${o.ad}`, tutar: o.tutar})), ...giden.filter(g => !g.kul && g.tarih >= sinir && g.aciklama !== KESINTI).map(g => ({tarih: g.tarih, ad: g.aciklama, tutar: -g.tutar}))];
+  return {yeni, taslak, bosluk, fazlalik, bekleyen: yeni.filter(x => !x.tamam).length, yazilacak: yeni.filter(x => x.tamam && !x.kayitli).length,
+          banka: satirlar.at(-1).bakiye, kasa: kasa(taslak).kalan, guncel: !son || yer >= 0 || satirlar.at(-1).tarih >= son.tarih};
+}
+function dokumEkrani() {
+  const h = dokumHazirla(V, D.dokum.satirlar, D.dokum.secim), fark = yuvarla(h.kasa - h.banka), kayitli = h.yeni.filter(x => x.kayitli), sorulan = h.yeni.filter(x => !x.kayitli), ilk = D.dokum.satirlar[0].tarih, sonT = D.dokum.satirlar.at(-1).tarih;
+  const satir = x => { const {r} = x, n = kac(x.no); return `<div class="hrk ${x.tamam ? "" : "bekle"}"><div class="hust"><span>${tarihYaz(r.tarih)}</span><b class="s ${r.tutar < 0 ? "kir" : ""}">${r.tutar > 0 ? "+" : "-"} ${para(Math.abs(r.tutar))}</b></div><p class="soluk">${kac(r.aciklama)}</p>${
+    x.tur === "kesinti" ? `<p>${ayYaz(r.tarih.slice(0, 7))} banka kesintilerine eklenecek.</p>` :
+    x.tur === "gider" ? `<div class="sira"><label class="genis">Gider açıklaması<input data-dk="${n}" data-alan="aciklama" placeholder="Ne için ödendi?" value="${kac(x.deger.aciklama)}" list="eskiGider" ${x.atla ? "disabled" : ""}></label><label class="genis">Firma / kişi<input data-dk="${n}" data-alan="firma" value="${kac(x.deger.firma)}" ${x.atla ? "disabled" : ""}></label></div><label class="kutu"><input type="checkbox" data-dk="${n}" data-alan="atla" ${x.atla ? "checked" : ""}>Şimdilik atla</label>` :
+    `<div class="sira"><label>Daire<select data-dk="${n}" data-alan="no"><option value="">Seçin</option>${V.daireler.map(d => `<option value="${d.no}" ${d.no === x.daire ? "selected" : ""}>${d.no} - ${kac(d.ad)}</option>`).join("")}</select></label>
+      <label class="genis">Ne ödemesi?<select data-dk="${n}" data-alan="op" ${x.daire ? "" : "disabled"}><option value="">Seçin</option>${(x.secenek || []).map(o => `<option value="${kac(o.k)}" ${o.k === x.secili ? "selected" : ""}>${kac(o.ad)}</option>`).join("")}<option value="atla" ${x.secili === "atla" ? "selected" : ""}>Şimdilik atla</option></select></label></div>${x.not ? `<p class="soluk">${kac(x.not)}</p>` : ""}`}</div>`; };
+  return `<div class="kart"><div class="sira bas"><h2>Banka hesap dökümü</h2><button data-is="dokum">Başka PDF seç</button></div>
+    <p class="soluk">${kac(D.dokum.ad)}, ${tarihYaz(ilk)} - ${tarihYaz(sonT)}</p>
+    ${h.bosluk ? `<div class="uyari"><span><b>Arada eksik gün olabilir.</b> En son ${tarihYaz(V.ayarlar.banka.tarih)} tarihine kadar işlenmişti. Bankadan o günü de içeren bir döküm alın.</span></div>` : ""}
+    ${h.yeni.length ? "" : `<p><b>Yeni hareket yok.</b> Bu dökümdeki her şey daha önce işlenmiş.</p>`}
+    ${h.guncel ? `<div class="cubuk"><span>Bankadaki para</span><b class="s">${para(h.banka)}</b></div><div class="cubuk"><span>${h.yazilacak ? "İşlenince kasa" : "Kasa"}</span><b class="s">${para(h.kasa)}</b></div><div class="sonuc"><span>Fark</span><span class="s ${fark ? "kir" : ""}">${fark ? para(fark) : "Yok, tutuyor"}</span></div>` : `<p class="soluk">Bu döküm eski olduğu için kasa karşılaştırılmadı.</p>`}
+    ${h.guncel && fark && h.fazlalik.length ? `<p style="margin-top:14px"><b>Programda var, dökümde yok:</b></p>${h.fazlalik.map(f => `<div class="cubuk"><span>${tarihYaz(f.tarih)}, ${kac(f.ad)}</span><span class="s">${para(f.tutar)}</span></div>`).join("")}` : ""}</div>
+  ${sorulan.length ? `<div class="kart"><h2>Kayıtlara eklenecekler (${sorulan.length})</h2>${sorulan.map(satir).join("")}<datalist id="eskiGider">${[...new Set(V.giderler.map(g => g.aciklama))].map(a => `<option value="${kac(a)}">`).join("")}</datalist></div>` : ""}
+  ${kayitli.length ? `<div class="kart"><h2>Zaten kayıtlı olanlar (${kayitli.length})</h2>${kayitli.map(x => `<div class="cubuk"><span>${tarihYaz(x.r.tarih)}, ${kac(x.kayitli)}</span><span class="s">${para(x.r.tutar)}</span></div>`).join("")}</div>` : ""}
+  <div class="sira">${h.yeni.length ? `<button class="ana" data-is="dokumIsle">${h.yazilacak ? h.yazilacak + " hareketi kayıtlara işle" : "Kontrol edildi olarak kaydet"}</button>` : ""}<button data-sekme="ozet">${h.yeni.length ? "Vazgeç" : "Kapat"}</button></div>
+  ${h.bekleyen ? `<p class="soluk">${h.bekleyen} hareket seçim bekliyor. Seçmeden işlerseniz bir dahaki dökümde yeniden sorulur.</p>` : ""}`;
+}
+
 const EKRAN = {
+  dokum: () => dokumEkrani(),
   ozet() {
     const k = kasa(V), odeyen = V.daireler.filter(d => aidatDurumu(V, d.no, BU_AY) === "tam").length;
     const b = V.daireler.map(d => ({d, b: borclar(V, d.no)})).filter(x => x.b.length);
@@ -580,7 +751,7 @@ const EKRAN = {
     const alinacak = topla(b, x => topla(x.b, y => y.tutar)), enCok = Math.max(1, ...b.map(x => topla(x.b, y => y.tutar))), gelir = Math.max(1, k.acilis + k.aidat + k.ek, k.gider);
     return `${V.ayarlar.sonCizelge === BU_AY ? "" : `<div class="uyari"><span><b>${ayYaz(BU_AY)} pano çizelgesi henüz çıkarılmadı.</b> Her ayın 1’inde güncellenir.</span><button class="ana" data-is="cizelge">Çizelgeyi hazırla</button></div>`}
     <section class="vitrin"><div><span>Kasada olması gereken</span><b class="para ${k.kalan < 0 ? "eksi" : ""}">${para(k.kalan)}</b><span class="soluk">Banka hesabıyla karşılaştırın</span>
-    <div class="sira"><button class="ana" data-sekme="aidat">Aidat gir</button><button data-is="gider">Gider ekle</button></div>
+    <div class="sira"><button class="ana" data-sekme="aidat">Aidat gir</button><button data-is="gider">Gider ekle</button><button class="tamsatir" data-is="dokum">Banka hesap dökümü ekle</button></div>
     <dl><div><dt>${ayYaz(BU_AY)} aidatını ödeyen</dt><dd>${odeyen} / ${V.daireler.length} daire</dd></div><div><dt>${ayYaz(BU_AY)} gideri (${g.length} kayıt)</dt><dd>${para(topla(g, x => x.tutar))}</dd></div>
     <div><dt>Son ödeme günü</dt><dd>Ayın ${V.ayarlar.sonGun}. günü</dd></div></dl></div>
     <div class="bina"><p>${ayYaz(BU_AY)} aidatını ödeyenin ışığı yanar</p><div class="cati"></div><div class="cephe">${katlar(V.daireler).map(d => {
@@ -622,7 +793,7 @@ const EKRAN = {
   gider() {
     const kod = ayKodu(D.yil, D.ay), l = ayGiderleri(V, kod);
     const yillik = AYLAR.map((a, i) => [a, topla(ayGiderleri(V, ayKodu(D.yil, i + 1)), g => g.tutar)]);
-    return `<div class="kart"><div class="sira bas"><h2>${ayYaz(kod)} giderleri</h2><div class="sira" style="margin:0">${aySec()}${yilSec()}<button class="ana" data-is="gider">Gider ekle</button></div></div>
+    return `<div class="kart"><div class="sira bas"><h2>${ayYaz(kod)} giderleri</h2><div class="sira" style="margin:0">${aySec()}${yilSec()}<button data-is="dokum">Banka hesap dökümü ekle</button><button class="ana" data-is="gider">Gider ekle</button></div></div>
     <div class="sira" style="align-items:center"><span class="soluk">Her ay tekrarlayanlar:</span>${V.duzenli.map(z => `<button class="kucuk" data-is="gider" data-duzenli="${z.id}">+ ${kac(z.aciklama)}</button>`).join("")}<button class="kucuk" data-is="duzenli">Listeyi düzenle</button></div>
     <div class="kaydir"><table class="liste giderler"><tr><th>Tarih</th><th>Açıklama</th><th>Firma / kişi</th><th class="s">Tutar</th><th></th></tr>
     ${l.map(g => `<tr><td class="tarih">${tarihYaz(g.tarih)}</td><td class="baslik">${kac(g.aciklama)}</td><td class="firma">${kac(g.firma)}</td><td class="s tutar">${para(g.tutar)}</td><td class="s dugme"><button class="kucuk" data-is="gider" data-id="${g.id}">Düzenle</button></td></tr>`).join("") || '<tr><td colspan="5" class="soluk">Bu ay için gider girilmedi.</td></tr>'}
@@ -707,6 +878,23 @@ function ciz() {
 const cizelgeCikti = () => D.cikti.tur === "aidat" && V.ayarlar.sonCizelge !== BU_AY;
 
 const ISLER = {
+  dokum() {
+    const g = document.createElement("input"); g.type = "file"; g.accept = "application/pdf,.pdf"; g.id = "dokumDosya"; g.hidden = true;
+    $("#dokumDosya")?.remove(); document.body.append(g);
+    g.onchange = async () => {
+      const f = g.files[0]; g.remove(); if (!f) return;
+      bildir("Döküm okunuyor…");
+      try { const satirlar = await dokumOku(new Uint8Array(await f.arrayBuffer())); D.dokum = {ad: f.name, satirlar, secim: {}}; D.sekme = "dokum"; ciz(); scrollTo(0, 0); bildir(""); }
+      catch (e) { bildir(e.message, true); }
+    };
+    g.click();
+  },
+  async dokumIsle(_, dugme) {
+    dugme.disabled = true;
+    const n = dokumHazirla(V, D.dokum.satirlar, D.dokum.secim).yazilacak;
+    if (await degistir(y => { Object.assign(y, dokumHazirla(V, D.dokum.satirlar, D.dokum.secim).taslak); }, n ? `Banka dökümü işlendi, ${n} hareket eklendi` : "Banka dökümü kontrol edildi")) { D.sekme = "ozet"; D.dokum = null; ciz(); scrollTo(0, 0); }
+    else dugme.disabled = false;
+  },
   daireAc({no}) { D.sekme = "daire"; D.no = +no; ciz(); scrollTo(0, 0); },
   rapor() { D.sekme = "cikti"; D.cikti.tur = "yil"; ciz(); scrollTo(0, 0); },
   menu() {
@@ -834,9 +1022,22 @@ document.addEventListener("click", e => {
   if (s) { $("#pencere").close(); D.sekme = s.dataset.sekme; D.no = null; ciz(); scrollTo(0, 0); }
   else if (i) ISLER[i.dataset.is](i.dataset, i);
 });
+// Yazılan metin hemen saklanır; ekran, düğmeye basışı ve imleci bozmamak için biraz sonra tazelenir.
+document.addEventListener("input", e => { const x = e.target.dataset; if (x.dk && e.target.type === "text") (D.dokum.secim[x.dk] ??= {})[x.alan] = e.target.value; });
+function dokumTazele() {
+  if (D.sekme !== "dokum" || mesgul) return;
+  const a = document.activeElement, x = a?.dataset || {}, yer = a?.type === "text" ? a.selectionStart : null;
+  ciz();
+  const y = x.dk && [...document.querySelectorAll("[data-dk]")].find(z => z.dataset.dk === x.dk && z.dataset.alan === x.alan);
+  if (y) { y.focus(); if (yer !== null) y.setSelectionRange(yer, yer); }
+}
 document.addEventListener("change", e => {
   const x = e.target.dataset;
-  if (x.d) D[x.d] = +e.target.value;
+  if (x.dk) {
+    const s = D.dokum.secim[x.dk] ??= {};
+    if (x.alan === "no") { s.no = +e.target.value || undefined; delete s.op; } else s[x.alan] = x.alan === "atla" ? e.target.checked : e.target.value;
+    if (e.target.type === "text") { setTimeout(dokumTazele, 250); return; }
+  } else if (x.d) D[x.d] = +e.target.value;
   else if (x.c === "tur") D.cikti.tur = e.target.value;
   else if (x.c === "isim") D.cikti.isim = e.target.checked;
   else if (x.ek) D.cikti.ek = e.target.checked ? [...D.cikti.ek, +x.ek] : D.cikti.ek.filter(i => i !== +x.ek);
